@@ -1,12 +1,13 @@
 # Monitoring Scripts
 
-Small check scripts for n-sight monitoring (Bash on Debian). The exit code decides OK or FAIL in the dashboard.
+Small check scripts for n-sight monitoring (Bash on Debian, PowerShell on Windows). The exit code decides OK or FAIL in the dashboard.
 
 ## Conventions
 
-- Exit code `0` = OK, `100` = FAIL
+- Bash scripts: exit code `0` = OK, `100` = FAIL
+- PowerShell scripts: exit code `0` = OK, `1001` = FAIL
 - Output is ASCII only; the first line is the headline shown in the dashboard overview
-- Each script has a header with author, version and parameters (`head -n 10 <script>`)
+- Each script has a header with author, version and parameters (`head -n 30 <script>`)
 
 ## Scripts
 
@@ -19,6 +20,26 @@ check-age.sh --path /full/path/to/file [--days N]
 ```
 
 `--days` defaults to 1 (a file from yesterday is OK).
+
+---
+
+### check-teamviewer-version.ps1
+
+Windows PowerShell 5.1. Checks whether the installed TeamViewer (Host or Full Client) is older than the current release for longer than a grace period. The current version comes from a JSON reference (`latest.json`); the grace period starts when that reference first saw the current version, not when the check runs.
+
+```
+check-teamviewer-version.ps1 [-GraceHours N] [-Url https://host/path/latest.json]
+```
+
+- Not installed: OK
+- Current or newer: OK
+- Outdated within the grace period: OK with a note
+- Outdated after the grace period: FAIL
+- Reference not reachable, incomplete or older than 48 hours: OK with a warning in the first line (no comparison)
+
+`-GraceHours` defaults to 48 (0 = FAIL immediately). Normally the script runs without parameters.
+
+---
 
 ## Tools
 
