@@ -25,7 +25,7 @@ check-age.sh --path /full/path/to/file [--days N]
 
 ### check-teamviewer-version.ps1
 
-Windows PowerShell 5.1. Checks whether the installed TeamViewer (Host or Full Client) is older than the current release for longer than a grace period. The current version comes from a JSON reference (`latest.json`); the grace period starts when that reference first saw the current version, not when the check runs.
+Windows PowerShell 5.1. Checks whether the installed TeamViewer (Host or Full Client) is older than the current release for longer than a grace period. The current version comes from a JSON reference (`latest.json`). The grace period starts when the check first finds this device outdated. The time is kept in the registry (`HKLM\SOFTWARE\iTFlows\check-teamviewer-version`) and removed as soon as the device is current. If the installed version changes while the device is still outdated, a new grace period starts.
 
 ```
 check-teamviewer-version.ps1 [-GraceHours N] [-Url https://host/path/latest.json]
@@ -35,9 +35,9 @@ check-teamviewer-version.ps1 [-GraceHours N] [-Url https://host/path/latest.json
 - Current or newer: OK
 - Outdated within the grace period: OK with a note
 - Outdated after the grace period: FAIL
-- Reference not reachable, incomplete or older than 48 hours: OK with a warning in the first line (no comparison)
+- Reference not reachable, incomplete or older than 48 hours: OK with a warning in the first line (no comparison, the saved time is not changed)
 
-`-GraceHours` defaults to 48 (0 = FAIL immediately). Normally the script runs without parameters.
+`-GraceHours` defaults to 24 (0 = FAIL immediately). Normally the script runs without parameters. Needs write access to `HKLM` (n-sight runs it as SYSTEM).
 
 ---
 

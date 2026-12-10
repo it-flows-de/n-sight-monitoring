@@ -6,16 +6,18 @@
 .DESCRIPTION
     Reads the installed TeamViewer version (Host or Full Client) from the uninstall keys
     and compares it with the reference published as JSON (see -Url). The grace period
-    starts when the reference first saw the current version (firstSeen), not when this
-    check runs.
+    starts when this check first finds the device outdated. The time is kept in the
+    registry (HKLM\SOFTWARE\iTFlows\check-teamviewer-version) and is removed as soon as
+    the device is current or TeamViewer is not installed. If the installed version changes
+    while the device is still outdated, a new grace period starts.
     Not installed: OK. Current or newer: OK. Outdated within the grace period: OK with a
     note. Outdated after the grace period: FAIL.
     Reference not reachable (two attempts), incomplete or stale (older than 48 h): OK with a
     warning in the first line, the version is then not compared. Nothing is installed.
 
 .PARAMETER GraceHours
-    Optional. Whole hours between the first sighting of the current version and FAIL.
-    0 = FAIL immediately. Default: 48
+    Optional. Whole hours between the first time this device is found outdated and FAIL.
+    0 = FAIL immediately. Default: 24
 
 .PARAMETER Url
     Optional. HTTPS address of the reference JSON.
@@ -23,9 +25,10 @@
 
 .NOTES
     Author:  flo.alt@it-flows.de
-    Version: 1.0.0
+    Version: 1.0.1
     Exit:    0 = OK, 1001 = FAIL. Output is ASCII only and shown in the dashboard.
-    Needs:   Windows PowerShell 5.1, HTTPS access to the reference.
+    Needs:   Windows PowerShell 5.1, HTTPS access to the reference, write access to HKLM
+             (n-sight runs it as SYSTEM).
 #>
 param(
     [string]$GraceHours = '',
@@ -43,10 +46,12 @@ $EXIT_OK   = 0
 $EXIT_FAIL = 1001
 
 # Defaults and limits
-$DEFAULT_GRACE_HOURS     = '48'
+$DEFAULT_GRACE_HOURS     = '24'
 $DEFAULT_URL             = 'https://www.it-flows.de/downloads/latest.json'
 $APP_KEY                 = 'teamviewer'   # key of the app in the reference JSON
 $MAX_REFERENCE_AGE_HOURS = 48             # older checkedAt = reference is stale
+$STATE_SUBKEY            = 'SOFTWARE\iTFlows\check-teamviewer-version'   # grace state of this device (HKLM, 64 bit view)
+$GRACE_TOLERANCE_MIN     = 60             # a daily check a few minutes before the deadline already counts as expired
 $HTTP_TIMEOUT_SEC        = 20
 $HTTP_ATTEMPTS           = 2              # download attempts before the reference counts as not available
 $HTTP_RETRY_PAUSE_SEC    = 5
@@ -132,6 +137,66 @@ function Format-Time([datetime]$Utc) {
     return $Utc.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
 }
 
+# HKLM in the 64 bit view, so the state is the same whether the agent runs as 32 or 64 bit
+function Open-HklmBase {
+    return [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+}
+
+# Saved state of this device: since when it is outdated and with which installed version.
+# Returns $null if there is none or it cannot be read.
+function Get-State {
+    $base = Open-HklmBase
+    try {
+        $key = $base.OpenSubKey($STATE_SUBKEY)
+        if ($null -eq $key) { return $null }
+        try {
+            $since   = ConvertTo-UtcDate ([string]$key.GetValue('OutdatedSince', ''))
+            $version = [string]$key.GetValue('InstalledVersion', '')
+        } finally {
+            $key.Close()
+        }
+        if (($null -eq $since) -or ($version -eq '')) { return $null }
+        return [pscustomobject]@{ Since = $since; Version = $version }
+    } finally {
+        $base.Close()
+    }
+}
+
+# Save the state (UTC time as text, installed version as text)
+function Set-State([datetime]$Since, [string]$Version) {
+    $base = Open-HklmBase
+    try {
+        $key = $base.CreateSubKey($STATE_SUBKEY)
+        try {
+            $key.SetValue('OutdatedSince', $Since.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture), [Microsoft.Win32.RegistryValueKind]::String)
+            $key.SetValue('InstalledVersion', $Version, [Microsoft.Win32.RegistryValueKind]::String)
+        } finally {
+            $key.Close()
+        }
+    } finally {
+        $base.Close()
+    }
+}
+
+# Delete the state (nothing happens if there is none)
+function Clear-State {
+    $base = Open-HklmBase
+    try {
+        $base.DeleteSubKeyTree($STATE_SUBKEY, $false)
+    } finally {
+        $base.Close()
+    }
+}
+
+# Delete the state when the device is current or TeamViewer is gone. A failure only gets a note.
+function Remove-State {
+    try {
+        Clear-State
+    } catch {
+        Add-Detail 'State: could not be removed'
+    }
+}
+
 # List all TeamViewer entries from the uninstall keys (64 bit and 32 bit registry view).
 # Matches "TeamViewer", "TeamViewer Host" and old ones like "TeamViewer 14 Host".
 function Get-TeamViewerInstalls {
@@ -203,6 +268,7 @@ function Invoke-Check {
     if ($installs.Count -eq 0) {
         Set-Headline 'TeamViewer not installed'
         Add-Detail 'Installed: none'
+        Remove-State
         return (New-Result $EXIT_OK 'OK' 'TeamViewer is not installed, nothing to check')
     }
     $valid = @($installs | Where-Object { $null -ne $_.Ver } | Sort-Object -Property Ver -Descending)
@@ -218,15 +284,13 @@ function Invoke-Check {
     $now       = [datetime]::UtcNow
     $problem   = ''
     $refVer    = $null
-    $firstSeen = $null
     $checkedAt = $null
     try {
         $ref = Get-Reference $Url
         $app = Get-Prop (Get-Prop $ref 'apps') $APP_KEY
         try { $refVer = ConvertTo-Version ([string](Get-Prop $app 'version')) } catch { $refVer = $null }
-        $firstSeen = ConvertTo-UtcDate (Get-Prop $app 'firstSeen')
         $checkedAt = ConvertTo-UtcDate (Get-Prop $app 'checkedAt')
-        if (($null -eq $refVer) -or ($null -eq $firstSeen) -or ($null -eq $checkedAt)) {
+        if (($null -eq $refVer) -or ($null -eq $checkedAt)) {
             $problem = 'reference incomplete'
         } elseif (($now - $checkedAt).TotalHours -gt $MAX_REFERENCE_AGE_HOURS) {
             $problem = 'reference stale (last check {0})' -f (Format-Time $checkedAt)
@@ -244,21 +308,43 @@ function Invoke-Check {
         return (New-Result $EXIT_OK 'OK' 'Reference not usable, version not compared')
     }
 
-    Add-Detail ('Reference: {0} (first seen {1}, checked {2})' -f $refVer, (Format-Time $firstSeen), (Format-Time $checkedAt))
+    Add-Detail ('Reference: {0} (checked {1})' -f $refVer, (Format-Time $checkedAt))
 
     # --- Compare ---
     if ($installed.Ver -gt $refVer) {
+        Remove-State
         Set-Headline ('TeamViewer {0} is newer than the reference {1}' -f $installed.Ver, $refVer)
         return (New-Result $EXIT_OK 'OK' 'Installed version is newer than the reference')
     }
     if ($installed.Ver -eq $refVer) {
+        Remove-State
         Set-Headline ('TeamViewer {0} is current' -f $installed.Ver)
         return (New-Result $EXIT_OK 'OK' 'Installed version is current')
     }
 
-    $deadline = $firstSeen.AddHours([double]$grace)
+    # Outdated: the grace period belongs to this device. It starts when the device is first found
+    # outdated and is kept. A changed installed version (the device is updating) starts a new one.
+    $installedText = $installed.Ver.ToString()
+    $state = $null
+    try { $state = Get-State } catch { $state = $null }
+    $isNew = ($null -eq $state) -or ($state.Version -ne $installedText) -or ($state.Since -gt $now.AddMinutes(5))
+    if ($isNew) {
+        try {
+            Set-State $now $installedText
+        } catch {
+            Set-Headline ('Outdated: {0}, latest {1}, grace period cannot be saved' -f $installed.Ver, $refVer)
+            Add-Detail 'State: cannot write HKLM\SOFTWARE\iTFlows (needs SYSTEM or administrator)'
+            return (New-Result $EXIT_FAIL 'FAIL' 'Outdated and the grace period cannot be tracked')
+        }
+        $since = $now
+    } else {
+        $since = $state.Since
+    }
+
+    $deadline = $since.AddHours([double]$grace)
+    Add-Detail ('Outdated since: {0}' -f (Format-Time $since))
     Add-Detail ('Grace: {0} h (until {1})' -f $grace, (Format-Time $deadline))
-    if ($now -le $deadline) {
+    if ($now -lt $deadline.AddMinutes(-$GRACE_TOLERANCE_MIN)) {
         Set-Headline ('Outdated: {0}, latest {1}, update due until {2}' -f $installed.Ver, $refVer, (Format-Time $deadline))
         return (New-Result $EXIT_OK 'OK' 'Outdated, but still within the grace period')
     }
