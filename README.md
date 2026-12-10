@@ -1,6 +1,6 @@
 # Monitoring Scripts
 
-Small check scripts for n-sight monitoring (Bash on Debian, PowerShell on Windows). The exit code decides OK or FAIL in the dashboard.
+Small check and task scripts for n-sight (Bash on Debian, PowerShell on Windows). The exit code decides OK or FAIL in the dashboard, for checks as well as for Automated Tasks.
 
 ## Conventions
 
@@ -8,6 +8,7 @@ Small check scripts for n-sight monitoring (Bash on Debian, PowerShell on Window
 - PowerShell scripts: exit code `0` = OK, `1001` = FAIL
 - Output is ASCII only; the first line is the headline shown in the dashboard overview
 - Each script has a header with author, version and parameters (`head -n 30 <script>`)
+- Task scripts are uploaded as Automated Task (not as Script Check); their detail section starts with `TASK:` instead of `CHECK:`
 
 ## Scripts
 
@@ -38,6 +39,21 @@ check-teamviewer-version.ps1 [-GraceHours N] [-Url https://host/path/latest.json
 - Reference not reachable, incomplete or older than 48 hours: OK with a warning in the first line (no comparison, the saved time is not changed)
 
 `-GraceHours` defaults to 24 (0 = FAIL immediately). Normally the script runs without parameters. Needs write access to `HKLM` (n-sight runs it as SYSTEM).
+
+---
+
+### assign-teamviewer.ps1
+
+Windows PowerShell 5.1. n-sight Automated Task (not a check). Assigns the local TeamViewer host to its device group with the assignment ID from the registry value `AssignmentID_<Target>` under `HKLM\SOFTWARE\iTFlows\TeamViewer` (distributed by GPO). Meant for devices that are already assigned but hang, so the call includes `--reassign` by default. The script finds `TeamViewer.exe` through the path of the TeamViewer service (then Program Files and Program Files (x86)), starts the service if it is not running and shows the local TeamViewer ID for reference. The assignment ID is never printed in full. Only the exit code of the assignment call is checked, not whether the device shows up in the right group.
+
+```
+assign-teamviewer.ps1 [-Target NAME] [-NewAssign]
+```
+
+- Assignment call returns 0: OK
+- Missing or invalid ID, TeamViewer or service not usable, or a failing assignment call: FAIL (for example exit code 409 = already managed with the same assignment ID, which happens with `-NewAssign` on an assigned device)
+
+`-Target` defaults to `Clients`. `-NewAssign` runs the call without `--reassign` (first assignment of a device, or a changed assignment ID). Normally the script runs without parameters. Needs administrator rights (n-sight runs it as SYSTEM).
 
 ---
 
