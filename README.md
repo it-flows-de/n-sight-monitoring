@@ -44,16 +44,22 @@ check-teamviewer-version.ps1 [-GraceHours N] [-Url https://host/path/latest.json
 
 ### assign-teamviewer.ps1
 
-Windows PowerShell 5.1. n-sight Automated Task (not a check). Assigns the local TeamViewer host to its device group with the assignment ID from the registry value `AssignmentID_<Target>` under `HKLM\SOFTWARE\iTFlows\TeamViewer` (distributed by GPO). Meant for devices that are already assigned but hang, so the call includes `--reassign` by default. The script finds `TeamViewer.exe` through the path of the TeamViewer service (then Program Files and Program Files (x86)), starts the service if it is not running and shows the local TeamViewer ID for reference. The assignment ID is never printed in full. Only the exit code of the assignment call is checked, not whether the device shows up in the right group.
+Windows PowerShell 5.1. n-sight Automated Task (not a check). Assigns the local TeamViewer host to its device group with the assignment ID from the registry value `AssignmentID_<Target>` under `HKLM\SOFTWARE\iTFlows\TeamViewer` (distributed by GPO). For devices without GPO (not domain joined) the ID can be given with `-AssignmentId`: the script writes it to that registry value first. Meant for devices that are already assigned but hang, so the call includes `--reassign` by default. The script finds `TeamViewer.exe` through the path of the TeamViewer service (then Program Files and Program Files (x86)), starts the service if it is not running and shows the local TeamViewer ID for reference. The assignment ID is never printed in full. Only the exit code of the assignment call is checked, not whether the device shows up in the right group.
 
 ```
-assign-teamviewer.ps1 [-Target NAME] [-NewAssign]
+assign-teamviewer.ps1 [-Target NAME] [-AssignmentId ID] [-NewAssign]
 ```
 
 - Assignment call returns 0: OK
 - Missing or invalid ID, TeamViewer or service not usable, or a failing assignment call: FAIL (for example exit code 409 = already managed with the same assignment ID, which happens with `-NewAssign` on an assigned device)
 
-`-Target` defaults to `Clients`. `-NewAssign` runs the call without `--reassign` (first assignment of a device, or a changed assignment ID). Normally the script runs without parameters. Needs administrator rights (n-sight runs it as SYSTEM).
+Options:
+
+- `-Target NAME`: name suffix of the registry value `AssignmentID_<Target>` (letters, digits, `-`, `_`). Default: `Clients`
+- `-AssignmentId ID`: writes the given ID to the registry value (key is created if needed, an existing value is overwritten) and then uses it. For devices without GPO. The ID is visible in the task parameters in n-sight
+- `-NewAssign`: runs the call without `--reassign` (first assignment of a device, or a changed assignment ID). Default: off
+
+Normally the script runs without parameters. Needs administrator rights (n-sight runs it as SYSTEM).
 
 ---
 

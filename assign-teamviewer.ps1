@@ -1,11 +1,13 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    assign-teamviewer.ps1 - n-sight task: assigns the local TeamViewer host to its device group with the assignment ID from the registry. FAIL if the ID, TeamViewer or the assignment call is not OK.
+    assign-teamviewer.ps1 - n-sight task: assigns the local TeamViewer host to its device group with the assignment ID from the registry (or given on the command line). FAIL if the ID, TeamViewer or the assignment call is not OK.
 
 .DESCRIPTION
     Reads the assignment ID from the registry value AssignmentID_<Target> under
-    HKLM\SOFTWARE\iTFlows\TeamViewer (distributed by GPO), finds TeamViewer.exe
+    HKLM\SOFTWARE\iTFlows\TeamViewer (distributed by GPO). For devices without GPO
+    (not domain joined) the ID can be given with -AssignmentId: the script then writes
+    it to that registry value first and uses it from there. Finds TeamViewer.exe
     (directory of the TeamViewer service, then Program Files, then Program Files (x86)),
     makes sure the TeamViewer service is running and runs
     "TeamViewer.exe assignment --id <ID> --reassign --retries=3 --timeout=120".
@@ -14,7 +16,8 @@
     --reassign (first assignment of a device); TeamViewer then rejects an assignment with
     an unchanged ID. OK only if the call returns 0. Only the result of the call is
     checked, not whether the device shows up in the right group.
-    The assignment ID is never printed in full. The local TeamViewer ID is shown for
+    The assignment ID is never printed in full (it is visible in the task parameters in
+    n-sight, though). The local TeamViewer ID is shown for
     reference (registry value ClientID, "unknown" if it is not there). All values are
     fixed in the script (n-sight tasks have no config file).
 
@@ -22,13 +25,19 @@
     Optional. Name suffix of the registry value that holds the ID (AssignmentID_<Target>),
     for example Clients, Server. Letters, digits, "-" and "_". Default: Clients
 
+.PARAMETER AssignmentId
+    Optional. Assignment ID for devices without GPO. It is written to the registry value
+    AssignmentID_<Target> (key is created if needed, an existing value is overwritten) and
+    then used for the assignment. Without this parameter the value must already be there.
+    Allowed: letters, digits, "_", "=", "+", "/", "-" (8 to 512 characters, no "-" at the start)
+
 .PARAMETER NewAssign
     Optional switch. Runs the call without --reassign (first assignment of a device).
     Default: off (--reassign is always added)
 
 .NOTES
     Author:  flo.alt@it-flows.de
-    Version: 1.0.0
+    Version: 1.1.0
     Exit:    0 = OK, 1001 = FAIL. Output is ASCII only and shown in the dashboard.
     Needs:   Windows PowerShell 5.1, runs as SYSTEM (n-sight)
 #>
@@ -36,6 +45,7 @@
 # with the usual output and not as a PowerShell error.
 param(
     [string]$Target = '',
+    [string]$AssignmentId = '',
     [switch]$NewAssign
 )
 
@@ -78,7 +88,7 @@ $TV_ERRORS = @{
 }
 
 # Parameters shown on parameter errors
-$USAGE = 'Parameters: [-Target NAME] [-NewAssign]'
+$USAGE = 'Parameters: [-Target NAME] [-AssignmentId ID] [-NewAssign]'
 if ($Target -eq '') { $Target = $DEFAULT_TARGET }
 
 # Output is buffered so the headline can be printed first.
@@ -164,6 +174,35 @@ function Get-AssignmentId([string]$ValueName) {
         return (New-Step $false $null ('Registry value {0} does not look like an assignment ID' -f $ValueName))
     }
     return (New-Step $true $id '')
+}
+
+# Write the assignment ID given on the command line to the registry (64-bit view).
+# Value is 'created', 'changed' or 'unchanged'. The key is created if it is missing.
+function Set-AssignmentId([string]$ValueName, [string]$Id) {
+    $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+    try {
+        $key = $base.CreateSubKey($REG_KEY)
+        if ($null -eq $key) {
+            return (New-Step $false $null ('Registry key HKLM\{0} could not be created' -f $REG_KEY))
+        }
+        try {
+            $old = $key.GetValue($ValueName, $null)
+            $state = 'created'
+            if ($null -ne $old) {
+                if (([string]$old).Trim() -ceq $Id) { $state = 'unchanged' } else { $state = 'changed' }
+            }
+            if ($state -ne 'unchanged') {
+                $key.SetValue($ValueName, $Id, [Microsoft.Win32.RegistryValueKind]::String)
+            }
+        } finally {
+            $key.Close()
+        }
+    } catch {
+        return (New-Step $false $null ('Registry value {0} could not be written: {1}' -f $ValueName, $_.Exception.Message))
+    } finally {
+        $base.Close()
+    }
+    return (New-Step $true $state '')
 }
 
 # Find TeamViewer.exe: first next to the service executable (works for any install
@@ -301,6 +340,12 @@ function Invoke-Check {
         return (New-Result $EXIT_FAIL 'FAIL' 'Parameter -Target may only contain letters, digits, "-" and "_" (max 40 characters)')
     }
 
+    # The ID is also written to the registry, so it is checked strictly (letters or digits first)
+    if ($AssignmentId -ne '' -and $AssignmentId -notmatch '^[A-Za-z0-9][A-Za-z0-9_=+/-]{7,511}$') {
+        Add-Detail $USAGE
+        return (New-Result $EXIT_FAIL 'FAIL' 'Parameter -AssignmentId does not look like an assignment ID')
+    }
+
     $valueName = $VALUE_PREFIX + $Target
     $reassignText = 'yes'
     if ($NewAssign) { $reassignText = 'no (-NewAssign)' }
@@ -309,6 +354,12 @@ function Invoke-Check {
     Add-Detail ('Reassign: ' + $reassignText)
 
     # --- Checks ---
+    # Without GPO: write the ID from the command line first, then read it back like always
+    if ($AssignmentId -ne '') {
+        $setStep = Set-AssignmentId $valueName $AssignmentId
+        if (-not $setStep.Ok) { return (New-Result $EXIT_FAIL 'FAIL' $setStep.Message) }
+        Add-Detail ('Registry value set from -AssignmentId: ' + $setStep.Value)
+    }
     $idStep = Get-AssignmentId $valueName
     if (-not $idStep.Ok) { return (New-Result $EXIT_FAIL 'FAIL' $idStep.Message) }
     $id = [string]$idStep.Value
