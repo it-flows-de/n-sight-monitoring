@@ -37,7 +37,7 @@
 
 .NOTES
     Author:  flo.alt@it-flows.de
-    Version: 1.1.0
+    Version: 1.1.1
     Exit:    0 = OK, 1001 = FAIL. Output is ASCII only and shown in the dashboard.
     Needs:   Windows PowerShell 5.1, runs as SYSTEM (n-sight)
 #>
@@ -71,7 +71,7 @@ $KILL_AFTER_SEC     = 150                # hard limit, then the process is kille
 
 # Exit codes of "TeamViewer.exe assignment" that are documented by TeamViewer
 $TV_ERRORS = @{
-    1   = 'invalid command line arguments'
+    1   = 'invalid command line arguments or invalid assignment ID (very old TeamViewer versions do not know the assignment command)'
     2   = 'signature verification error'
     3   = 'TeamViewer not installed'
     4   = 'assignment configuration could not be verified with the TeamViewer cloud'
@@ -236,6 +236,17 @@ function Get-TeamViewerExe {
     return (New-Step $false $null 'TeamViewer.exe not found (service path, Program Files, Program Files (x86))')
 }
 
+# File version of TeamViewer.exe for the output (information only, 'unknown' if not readable)
+function Get-FileVersion([string]$Path) {
+    try {
+        $v = (Get-Item -LiteralPath $Path).VersionInfo.FileVersion
+        if ([string]::IsNullOrWhiteSpace($v)) { return 'unknown' }
+        return ([string]$v).Trim()
+    } catch {
+        return 'unknown'
+    }
+}
+
 # Make sure the TeamViewer service is running (start it if needed)
 function Confirm-Service {
     $svc = Get-Service -Name $SERVICE_NAME -ErrorAction SilentlyContinue
@@ -368,6 +379,7 @@ function Invoke-Check {
     $exeStep = Get-TeamViewerExe
     if (-not $exeStep.Ok) { return (New-Result $EXIT_FAIL 'FAIL' $exeStep.Message) }
     Add-Detail ('TeamViewer.exe: ' + $exeStep.Value)
+    Add-Detail ('TeamViewer version: ' + (Get-FileVersion ([string]$exeStep.Value)))
 
     $svcStep = Confirm-Service
     if (-not $svcStep.Ok) { return (New-Result $EXIT_FAIL 'FAIL' $svcStep.Message) }
